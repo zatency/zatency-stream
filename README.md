@@ -44,24 +44,16 @@ sequenceDiagram
     participant DLQ as Dead-Letter Queue (/v1/dlq)
     participant Graph as zatency-graph (:8081)
 
-    Source->>+Stream: POST /v1/cdc/events (INSERT | UPDATE | DELETE | ACL_SYNC, resume_token)
-    Stream->>Stream: Constant-time auth (zsk-...) & collection schema contract check
+    Source->>+Stream: POST /v1/cdc/events (INSERT | UPDATE | DELETE | ACL_SYNC)
+    Stream->>Stream: Constant-time auth (zstk-...) & schema contract check
     alt Schema Drift or Malformed Payload
-        Stream->>DLQ: Isolate event + validation error metadata (/v1/dlq/{tenant_id})
-        Stream-->>Source: 202 Accepted (Routed to DLQ; checkpoint advanced)
-    else Contract Validated
-        alt Operation == ACL_SYNC
-            Stream->>+Graph: POST /v1/ingest (Update allowed_roles without re-embedding)
-            Graph-->>-Stream: 202 Accepted (RBAC metadata synced)
-        else Operation == DELETE
-            Stream->>+Graph: DELETE /v1/documents (Purge tenant_id + doc_id)
-            Graph-->>-Stream: 200 OK (Chunks & graph edges purged)
-        else Operation == INSERT or UPDATE
-            Stream->>Stream: Deterministic semantic chunking & entity extraction
-            Stream->>+Graph: POST /v1/ingest (Upsert chunks, ACLs & graph edges)
-            Graph-->>-Stream: 202 Accepted (Vector & property graph updated)
-        end
-        Stream->>Stream: Commit monotonic resume_token cursor per (tenant_id, collection)
+        Stream->>DLQ: Quarantine event + validation error (/v1/dlq/{tenant_id})
+        Stream-->>Source: 202 Accepted (Routed to DLQ, checkpoint advanced)
+    else Validated Mutation
+        Stream->>Stream: Deterministic chunking & RBAC/ACL resolution
+        Stream->>+Graph: POST /v1/ingest or DELETE /v1/documents
+        Graph-->>-Stream: 200 / 202 Accepted (Vector & RBAC index synced)
+        Stream->>Stream: Commit monotonic resume_token cursor
         Stream-->>-Source: 200 OK (Committed offset + sync receipt)
     end
 ```
